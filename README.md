@@ -14,7 +14,7 @@
 | `scripts/affiliate.py` | 선택: 수익(제휴) 링크 치환 슬롯 — 키가 없으면 아무것도 하지 않음 |
 | `index.html` | 모바일 퍼스트 한국어 페이지 (라이트/다크 자동, 필터·검색 `localStorage` 저장) |
 | `data.json` | 수집 결과 (페이지가 읽는 데이터) |
-| `.github/workflows/update.yml` | `cron: */20 * * * *` + 수동 실행 → 수집 → 커밋 → Pages 배포 |
+| `.github/workflows/update.yml` | `cron: */20 * * * *` + 수동 실행 → 수집 → `data.json` 커밋 (Pages가 커밋을 감지해 자동 재배포) |
 
 ## 수집 소스
 
@@ -48,10 +48,11 @@
 
 ## Pages 활성화 (최초 1회)
 
-저장소 → **Settings → Pages → Build and deployment**에서 **Source**를 **GitHub Actions**로 선택합니다.
-(또는 API: `gh api -X POST repos/<owner>/hotdeal-radar/pages -f build_type=workflow`)
+저장소 → **Settings → Pages → Build and deployment**에서 **Source**를 **Deploy from a branch**로 고르고, Branch를 `main` / `/ (root)`로 저장합니다.
+그러면 약 1분 안에 https://giglgigl2001-prog.github.io/hotdeal-radar/ 가 열리고, `data.json`이 커밋될 때마다 자동으로 다시 배포됩니다.
 
-그 다음 **Actions → Update deals & deploy → Run workflow**를 한 번 실행하면 `data.json` 생성·커밋과 함께 Pages 배포가 시작됩니다.
+그다음 **Actions** 탭에서 `Update deals` 워크플로우를 한 번 수동 실행(Run workflow)해 두면, 이후 20분마다 자동으로 실행됩니다.
+(워크플로우 파일은 GitHub App의 `workflows` 권한 제한으로 API로 올리지 못해 저장소 웹 화면에서 직접 추가해야 할 수 있습니다. 파일 위치: `.github/workflows/update.yml`)
 
 ## 로컬 실행
 
