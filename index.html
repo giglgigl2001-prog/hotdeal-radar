@@ -167,6 +167,9 @@
   .badge.free{background:var(--good-soft);color:var(--good)}
   .badge.ended{background:var(--fill-2);color:var(--faint)}
   .badge.aff{background:var(--fill);color:var(--muted);font-weight:600}
+  .badge.origin{font-weight:600}
+  .badge.origin.backup{background:color-mix(in srgb,var(--blue) 12%,transparent);color:var(--blue)}
+  .badge.origin.nas,.badge.origin.pc{background:var(--good-soft);color:var(--good)}
   .title{margin:0;font-size:16px;font-weight:700;line-height:1.42;letter-spacing:-.015em}
   .title a{text-decoration:none;color:var(--text)}
   .title a::after{content:"";position:absolute;inset:0;border-radius:var(--radius)}
@@ -284,7 +287,7 @@
   </div>
 
   <footer>
-    <p><b>득템 레이더</b>는 아카라이브·뽐뿌·클리앙·루리웹의 추천/베스트 핫딜과 에픽게임즈·스팀 무료 배포를 20분마다 자동으로 모읍니다.</p>
+    <p><b>득템 레이더</b>는 아카라이브·뽐뿌·클리앙·루리웹의 추천/베스트 핫딜과 에픽게임즈·스팀 무료 배포를 20분마다 자동으로 모읍니다. 일부 커뮤니티는 직접 수집이 막힐 때 hotdeals.kr 집계 정보로 백업합니다.</p>
     <p>가격·품절·종료 여부는 시간이 지나면 달라질 수 있으니 구매 전에 꼭 원문에서 확인하세요. 카드를 누르면 새 창으로 원문이 열립니다.</p>
     <p id="affiliateNote" hidden>일부 링크는 제휴(어필리에이트) 링크이며, 이를 통한 구매 시 페이지 운영자에게 일정 수수료가 지급될 수 있습니다.</p>
     <p>이 페이지는 GitHub Actions와 GitHub Pages로 무료로 운영됩니다.</p>
@@ -464,6 +467,14 @@
   }
 
   /* ── rendering ── */
+  function originLabel(st) {
+    if (!st) return "";
+    if (st.origin === "hotdeals_kr") return "집계";
+    if (st.origin === "nas") return "NAS";
+    if (st.origin === "pc") return "PC";
+    return "";
+  }
+
   function updateSourceCounts() {
     var counts = {};
     if (DATA && Array.isArray(DATA.items)) {
@@ -478,7 +489,8 @@
         cntEl.textContent = "일시 차단";
       } else {
         chip.classList.remove("off-status");
-        cntEl.textContent = String(counts[id] || 0);
+        var tag = st && st.ok ? originLabel(st) : "";
+        cntEl.textContent = String(counts[id] || 0) + (tag ? " · " + tag : "");
       }
     });
   }
@@ -546,6 +558,9 @@
     var href = it.affiliate_url || it.url;
     var badges = [];
     badges.push('<span class="badge src" style="--c:' + src.color + '">' + esc(it.source_name || src.name) + '</span>');
+    if (it.origin === "hotdeals_kr") badges.push('<span class="badge origin backup">집계 백업</span>');
+    else if (it.origin === "nas") badges.push('<span class="badge origin nas">NAS 수집</span>');
+    else if (it.origin === "pc") badges.push('<span class="badge origin pc">PC 수집</span>');
     if (it.category_name) badges.push('<span class="badge cat">' + esc(it.category_name) + '</span>');
     if (it.is_best) badges.push('<span class="badge best">BEST</span>');
     if (!it.is_best && it.recommends != null && it.recommends >= 10) badges.push('<span class="badge hot">인기</span>');
@@ -608,7 +623,13 @@
     var blocked = (DATA.sources || []).filter(function (s) { return !s.ok; }).map(function (s) {
       return s.stale ? s.name + "(이전 데이터)" : s.name;
     });
-    blockedNoteEl.textContent = blocked.length ? "일시 차단: " + blocked.join(" · ") : "";
+    var backedUp = (DATA.sources || []).filter(function (s) { return s.ok && s.origin === "hotdeals_kr"; }).map(function (s) { return s.name; });
+    var direct = (DATA.sources || []).filter(function (s) { return s.ok && (s.origin === "nas" || s.origin === "pc"); }).map(function (s) { return s.name; });
+    var notes = [];
+    if (blocked.length) notes.push("일시 차단: " + blocked.join(" · "));
+    if (backedUp.length) notes.push("집계 백업: " + backedUp.join(" · "));
+    if (direct.length) notes.push("직접 수집: " + direct.join(" · "));
+    blockedNoteEl.textContent = notes.join(" | ");
 
     var aff = DATA.affiliate || {};
     var hasAffiliate = Array.isArray(DATA.items) && DATA.items.some(function (it) { return !!it.affiliate_url; });

@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 _site/
+pc_collector/*.log
+pc_collector/data.preview.json
+pc_collector/data.nas.json

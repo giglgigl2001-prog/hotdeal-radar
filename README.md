@@ -12,6 +12,8 @@
 | --- | --- |
 | `scripts/collect.py` | 수집기 (Python 3 표준 라이브러리만 사용) → `data.json` 생성 |
 | `scripts/affiliate.py` | 선택: 수익(제휴) 링크 치환 슬롯 — 키가 없으면 아무것도 하지 않음 |
+| `pc_collector/collect_kr.py` | 한국 IP 수집기(시놀로지 NAS·PC용) — 아카라이브·뽐뿌·루리웹만 직접 수집해 Contents API로 병합 |
+| `pc_collector/README.md` | 한국 IP 수집기 설치·스케줄러 등록 안내 |
 | `index.html` | 모바일 퍼스트 한국어 페이지 (라이트/다크 자동, 필터·검색 `localStorage` 저장) |
 | `data.json` | 수집 결과 (페이지가 읽는 데이터) |
 | `.github/workflows/update.yml` | `cron: */20 * * * *` + 수동 실행 → 수집 → `data.json` 커밋 (Pages가 커밋을 감지해 자동 재배포) |
@@ -26,6 +28,21 @@
 | `ruliweb` | 루리웹 유저 핫딜 | 목록 + `?view_best=1` | 추천·조회, BEST 플래그 |
 | `epic` | 에픽게임즈 | 무료 게임 공개 JSON | 지금 무료(ongoing) |
 | `steam` | 스팀 | 검색 JSON (100% 할인) | 기간 한정 무료 |
+
+### 하이브리드 수집 (아카라이브·뽐뿌·루리웹)
+
+GitHub Actions(해외 IP)에서는 이 3곳이 403/타임아웃으로 막힙니다. 그래서 각 소스마다 다음 순서로 채웁니다.
+
+1. **한국 IP 직접 수집(`origin: "nas"` 또는 `"pc"`)**: `pc_collector/collect_kr.py`가 한국 회선에서 3곳을 직접 수집해 `pc_updated_at`과 함께 올립니다.
+   이 값이 **45분 이내**면 GitHub Actions는 그 항목을 그대로 보존합니다(덮어쓰지 않음).
+2. **`hotdeals.kr` 집계 백업(`origin: "hotdeals_kr"`)**: 직접 수집이 실패했고 최근 한국 IP 수집본도 45분을 넘었으면,
+   `hotdeals.kr`의 공개 커뮤니티 목록 페이지(아카라이브 핫딜 · 뽐뿌 국내/해외/알리핫딜 · 루리웹 핫딜)를 표준 라이브러리로 파싱해 보충합니다.
+   원문 링크는 원 커뮤니티 게시글 주소로 연결하고(`backup_url`에 hotdeals.kr 상세 주소 보관), 카드에 `집계 백업` 배지가 붙습니다.
+3. 둘 다 실패하면 이전 `data.json`의 항목을 유지하며 `일시 차단`으로 표시합니다.
+
+- 페이지의 소스 칩에는 `집계` / `NAS` / `PC` 표시가 붙고, 상태줄에는 `집계 백업: …`, `직접 수집: …`이 표시됩니다.
+- `data.json` 항목의 `origin`: `direct`(원 커뮤니티 직접 수집) · `nas` / `pc`(한국 IP 수집기) · `hotdeals_kr`(집계 백업).
+- 한국 IP 수집기 설치·스케줄 등록은 [`pc_collector/README.md`](pc_collector/README.md)를 참고하세요.
 
 - 모든 소스는 서로 격리되어 있습니다. 차단(403)·속도 제한(429)·타임아웃이 나면 그 소스만 실패로 기록하고 나머지로 계속 만듭니다.
   실패한 소스는 이전 `data.json`의 최근 항목을 유지하며, 페이지의 필터 설정에 `일시 차단`으로 표시됩니다.
@@ -84,12 +101,15 @@ python3 -m http.server 8000   # http://localhost:8000 에서 index.html 확인
       "recommends": 1, "comments": 2, "views": 2958,
       "is_best": true, "is_free": false, "ended": false,
       "posted_at": "2026-12-28T15:01:45+09:00", "end_at": null,
-      "collected_at": "2026-12-28T22:35:30+09:00",
+      "origin": "direct", "collected_at": "2026-12-28T22:35:30+09:00",
       "affiliate_url": null, "affiliate_kind": null, "affiliate_disclosure": null
     }
   ]
 }
 ```
+
+- `origin`이 `nas`/`pc`인 항목에는 `pc_updated_at`, `hotdeals_kr`인 항목에는 `backup_url`(hotdeals.kr 상세 주소)이 함께 들어갑니다.
+- 소스 상태(`sources[]`)에도 `origin`(`direct` · `nas` · `pc` · `hotdeals_kr`)과 `direct_error`(집계 백업 시 직접 수집 실패 사유)가 기록됩니다.
 
 ## 페이지 기능
 

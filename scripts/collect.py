@@ -13,6 +13,15 @@ Sources
   epic      에픽게임즈 스토어 지금 무료 배포
   steam     스팀 100% 할인(기간 한정 무료 보관)
 
+Hybrid sources (arca / ppomppu / ruliweb)
+  GitHub Actions runners are blocked (403 / timeout) by these three communities.
+  1. PC (Korean IP) collector: `pc_collector/collect_kr.py` writes items with
+     `origin: "pc"` and `pc_updated_at`. While those are fresh (<= 45 min),
+     this GitHub Actions run keeps them untouched instead of overwriting.
+  2. hotdeals.kr backup: when the direct fetch fails and there is no fresh PC
+     data, public hotdeals.kr community listing pages are parsed (stdlib only)
+     and the items are marked `origin: "hotdeals_kr"`.
+
 Design rules
   * every source is isolated: a blocked or slow source never kills the run
   * ended / sold-out / closed posts are flagged `ended` (page hides them by default)
@@ -34,6 +43,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 KST = timezone(timedelta(hours=9))
@@ -192,6 +202,16 @@ PPOMPPU_CATEGORY = {
     "여행": "other",
     "상품권": "other",
     "기타": "other",
+    "식품/건강": "food",
+    "가전/가구": "electronics",
+    "의류/잡화": "fashion",
+    "컴퓨터/디지털": "electronics",
+    "생활/주방": "living",
+    "뷰티/화장품": "fashion",
+    "패션/잡화": "fashion",
+    "출산/유아": "living",
+    "스포츠/레저": "other",
+    "e쿠폰/상품권": "other",
 }
 
 KNOWN_STORES = [
@@ -947,6 +967,191 @@ def fetch_ppomppu():
 
 
 # ---------------------------------------------------------------------------
+# backup source: hotdeals.kr 공개 커뮤니티 목록 (아카·뽐뿌·루리웹 백업)
+# ---------------------------------------------------------------------------
+
+HOTDEALS_BASE = "https://www.hotdeals.kr"
+HOTDEALS_SITES = (
+    {
+        "site": "ArcaHotdeal", "source": "arca", "id_prefix": "arca",
+        "original": "https://arca.live/b/hotdeal/{no}",
+        "quota": 30,
+    },
+    {
+        "site": "DomesticPpomppu", "source": "ppomppu", "id_prefix": "ppomppu",
+        "original": "https://www.ppomppu.co.kr/zboard/view.php?id=ppomppu&no={no}",
+        "quota": 20,
+    },
+    {
+        "site": "OverseasPpomppu", "source": "ppomppu", "id_prefix": "ppomppu:ppomppu4",
+        "original": "https://www.ppomppu.co.kr/zboard/view.php?id=ppomppu4&no={no}",
+        "quota": 5,
+    },
+    {
+        "site": "AlliPpomppu", "source": "ppomppu", "id_prefix": "ppomppu:ppomppu8",
+        "original": "https://www.ppomppu.co.kr/zboard/view.php?id=ppomppu8&no={no}",
+        "quota": 5,
+    },
+    {
+        "site": "RuliwebHotdeal", "source": "ruliweb", "id_prefix": "ruliweb",
+        "original": "https://bbs.ruliweb.com/market/board/1020/read/{no}",
+        "quota": 30,
+    },
+)
+HOTDEALS_CARD = re.compile(r'<a class="public-deal-card" href="/deals/([A-Za-z0-9_]+)/(\d+)">')
+
+
+def parse_hotdeals_ago(text, now):
+    """hotdeals.kr relative time text ('18분 전 등록', '2일 전 등록') -> datetime."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    if "방금" in text:
+        return now
+    match = re.search(r"(\d+)\s*분\s*전", text)
+    if match:
+        return now - timedelta(minutes=int(match.group(1)))
+    match = re.search(r"(\d+)\s*시간\s*전", text)
+    if match:
+        return now - timedelta(hours=int(match.group(1)))
+    match = re.search(r"(\d+)\s*일\s*전", text)
+    if match:
+        return now - timedelta(days=int(match.group(1)))
+    match = re.search(r"(\d+)\s*주\s*전", text)
+    if match:
+        return now - timedelta(weeks=int(match.group(1)))
+    match = re.search(r"(\d+)\s*개월\s*전", text)
+    if match:
+        return now - timedelta(days=30 * int(match.group(1)))
+    return None
+
+
+def parse_hotdeals_listing(page, site_conf, now, exact_times=None):
+    """Parse one hotdeals.kr community listing page (/deals/{siteId})."""
+    parts = HOTDEALS_CARD.split(page)
+    items = []
+    seen = set()
+    for index in range(1, len(parts) - 2, 3):
+        site, article_no, block = parts[index], parts[index + 1], parts[index + 2]
+        if site != site_conf["site"] or article_no in seen:
+            continue
+        block = block.split("</a>", 1)[0]
+        title_match = re.search(r"<h2[^>]*>(.*?)</h2>", block, re.S)
+        if not title_match:
+            continue
+        title = clean_title(title_match.group(1))
+        if len(title) < 2:
+            continue
+
+        tags_match = re.search(r'<div class="public-deal-tags">(.*?)</div>', block, re.S)
+        tags = [strip_tags(x) for x in re.findall(r"<span[^>]*>(.*?)</span>", tags_match.group(1) if tags_match else "", re.S)]
+        category_label = tags[1] if len(tags) > 1 else ""
+
+        meta_match = re.search(r'<div class="public-deal-meta">(.*?)</div>', block, re.S)
+        meta = [strip_tags(x) for x in re.findall(r"<span[^>]*>(.*?)</span>", meta_match.group(1) if meta_match else "", re.S)]
+        ago_text = next((t for t in meta if "등록" in t), "")
+        rec_match = next((re.search(r"추천\s*([\d,]+)", t) for t in meta if "추천" in t), None)
+        com_match = next((re.search(r"댓글\s*([\d,]+)", t) for t in meta if "댓글" in t), None)
+        posted = None
+        if exact_times:
+            posted = exact_times.get((site, article_no))
+        if posted is None:
+            posted = parse_hotdeals_ago(ago_text, now)
+
+        price = parse_title_price(title)
+        store = extract_store(title)
+        seen.add(article_no)
+        items.append({
+            "id": f"{site_conf['id_prefix']}:{article_no}",
+            "source": site_conf["source"],
+            "title": title,
+            "url": site_conf["original"].format(no=article_no),
+            "backup_url": f"{HOTDEALS_BASE}/deals/{site}/{article_no}",
+            "store": store,
+            "store_url": None,
+            "price": price,
+            "price_text": "",
+            "category": "",
+            "source_category": category_label,
+            "recommends": parse_count(rec_match.group(1)) if rec_match else None,
+            "comments": parse_count(com_match.group(1)) if com_match else None,
+            "views": None,
+            "is_best": False,
+            "is_free": detect_free(site_conf["source"], title, store, price),
+            "ended": detect_ended(title),
+            "posted_at": iso(posted) if posted else None,
+            "origin": "hotdeals_kr",
+        })
+    if not items:
+        raise ValueError(f"hotdeals.kr {site_conf['site']} layout unrecognized or no rows")
+    return items
+
+
+def fetch_hotdeals_rss_times():
+    """Exact pubDate from the public RSS feed, keyed by (siteId, articleNo). Optional."""
+    times = {}
+    try:
+        content_type, raw = fetch(
+            HOTDEALS_BASE + "/feeds/deals.xml",
+            accept="application/rss+xml,application/xml;q=0.9,*/*;q=0.8",
+            timeout=12,
+        )
+        text = decode_body(content_type, raw)
+    except Exception:  # noqa: BLE001 - exact times are a nice-to-have
+        return times
+    for block in re.findall(r"<item>(.*?)</item>", text, re.S):
+        link = re.search(r"<link>(.*?)</link>", block, re.S)
+        pub = re.search(r"<pubDate>(.*?)</pubDate>", block, re.S)
+        if not link or not pub:
+            continue
+        match = re.search(r"/deals/([A-Za-z0-9_]+)/(\d+)", htmlmod.unescape(link.group(1)))
+        if not match:
+            continue
+        try:
+            dt = parsedate_to_datetime(pub.group(1).strip())
+        except (TypeError, ValueError):
+            continue
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        times[(match.group(1), match.group(2))] = dt.astimezone(KST)
+    return times
+
+
+def fetch_hotdeals_backup(source_id, now, exact_times=None):
+    """Collect raw items for one hybrid source from hotdeals.kr community pages."""
+    sites = [conf for conf in HOTDEALS_SITES if conf["source"] == source_id]
+    if not sites:
+        raise ValueError(f"no hotdeals.kr site for {source_id}")
+    collected = {}
+    last_error = None
+    ok_pages = 0
+    for conf in sites:
+        try:
+            content_type, raw = fetch(
+                f"{HOTDEALS_BASE}/deals/{conf['site']}",
+                timeout=15,
+                referer=f"{HOTDEALS_BASE}/deals",
+            )
+            page = decode_body(content_type, raw)
+            parsed = sorted(
+                parse_hotdeals_listing(page, conf, now, exact_times),
+                key=lambda item: (item.get("recommends") or 0, item.get("posted_at") or ""),
+                reverse=True,
+            )
+            quota = conf.get("quota")
+            if quota:
+                parsed = parsed[:quota]
+            for item in parsed:
+                collected.setdefault(item["id"], item)
+            ok_pages += 1
+        except Exception as error:  # noqa: BLE001 - one sub-board failing keeps the others
+            last_error = error
+    if ok_pages == 0:
+        raise ValueError(str(last_error)[:200] if last_error else "hotdeals.kr fetch failed")
+    return list(collected.values())
+
+
+# ---------------------------------------------------------------------------
 # source: 에픽게임즈 무료 게임
 # ---------------------------------------------------------------------------
 
@@ -1088,6 +1293,12 @@ SOURCES = [
     {"id": "steam", "name": "스팀", "fn": fetch_steam, "url": "https://store.steampowered.com/specials/", "limit": 20},
 ]
 
+# Sources that GitHub Actions IPs cannot reach directly (403 / timeout).
+HYBRID_IDS = ("arca", "ppomppu", "ruliweb")
+# origin values written by the Korean-IP collector (NAS or PC) that are kept fresh
+PC_ORIGINS = ("pc", "nas")
+PC_FRESH_MINUTES = 45
+
 
 def normalize(raw, source_id, source_name, collected_at):
     title = clean_title(raw.get("title", ""))
@@ -1104,7 +1315,7 @@ def normalize(raw, source_id, source_name, collected_at):
             price_text = "무료"
         elif price is not None:
             price_text = f"{price:,}원"
-    return {
+    item = {
         "id": raw["id"],
         "source": source_id,
         "source_name": source_name,
@@ -1127,8 +1338,12 @@ def normalize(raw, source_id, source_name, collected_at):
         "ended": ended,
         "posted_at": raw.get("posted_at"),
         "end_at": raw.get("end_at"),
+        "origin": raw.get("origin") or "direct",
         "collected_at": iso(collected_at),
     }
+    if raw.get("backup_url"):
+        item["backup_url"] = raw["backup_url"]
+    return item
 
 
 def popularity_key(item):
@@ -1151,12 +1366,12 @@ def select_top(items, limit):
     return selected
 
 
-def collect_one(source):
+def collect_one(source, fn=None, origin=None, now=None):
     try:
-        raw_items = source["fn"]()
+        raw_items = (fn or source["fn"])()
         if not isinstance(raw_items, list):
             raise ValueError("source returned non-list")
-        now = datetime.now(KST)
+        now = now or datetime.now(KST)
         cutoff = iso(now - timedelta(days=7))
         normalized = []
         for raw in raw_items:
@@ -1168,10 +1383,32 @@ def collect_one(source):
                 item["ended"] = True
             normalized.append(item)
         selected = select_top(normalized, source["limit"])
+        if origin:
+            for item in selected:
+                item["origin"] = origin
         return {"ok": True, "items": selected, "error": None}
     except Exception as error:  # noqa: BLE001 - per-source isolation
         message = f"{type(error).__name__}: {str(error)[:180]}"
         return {"ok": False, "items": [], "error": message}
+
+
+def fresh_pc_items(previous_by_source, source_id, now):
+    """Items collected directly by the Korean-IP collector, kept while <= 45 min old."""
+    items = [
+        item for item in previous_by_source.get(source_id, [])
+        if item.get("origin") in PC_ORIGINS
+    ]
+    if not items:
+        return None, None
+    stamps = []
+    for item in items:
+        dt = parse_iso_datetime(item.get("pc_updated_at") or item.get("collected_at"))
+        if dt:
+            stamps.append(dt)
+    latest = max(stamps) if stamps else None
+    if latest and (now - latest) <= timedelta(minutes=PC_FRESH_MINUTES):
+        return items, latest
+    return None, latest
 
 
 def load_previous(path):
@@ -1203,45 +1440,116 @@ def main():
 
     collected_at = datetime.now(KST)
     results = {}
-    with ThreadPoolExecutor(max_workers=len(SOURCES)) as executor:
-        futures = {source["id"]: executor.submit(collect_one, source) for source in SOURCES}
-        for source in SOURCES:
+    pc_kept = {}
+    pending = []
+    for source in SOURCES:
+        if source["id"] in HYBRID_IDS:
+            kept, latest = fresh_pc_items(previous_by_source, source["id"], collected_at)
+            if kept:
+                pc_kept[source["id"]] = (kept, latest)
+                continue
+        pending.append(source)
+
+    with ThreadPoolExecutor(max_workers=max(1, len(pending))) as executor:
+        futures = {source["id"]: executor.submit(collect_one, source) for source in pending}
+        for source in pending:
             try:
                 results[source["id"]] = futures[source["id"]].result(timeout=SOURCE_WAIT)
             except Exception as error:  # noqa: BLE001
                 results[source["id"]] = {"ok": False, "items": [], "error": f"{type(error).__name__}: timeout"}
 
+    # hotdeals.kr backup only for hybrid sources whose direct fetch failed and
+    # that have no fresh Korean-IP (NAS/PC) collection.
+    backup_results = {}
+    backup_targets = [
+        source for source in SOURCES
+        if source["id"] in HYBRID_IDS and source["id"] not in pc_kept and not results[source["id"]]["ok"]
+    ]
+    if backup_targets:
+        exact_times = fetch_hotdeals_rss_times()
+        with ThreadPoolExecutor(max_workers=len(backup_targets)) as executor:
+            backup_futures = {
+                source["id"]: executor.submit(
+                    collect_one, source,
+                    lambda sid=source["id"]: fetch_hotdeals_backup(sid, collected_at, exact_times),
+                    "hotdeals_kr", collected_at,
+                )
+                for source in backup_targets
+            }
+            for source in backup_targets:
+                try:
+                    backup_results[source["id"]] = backup_futures[source["id"]].result(timeout=SOURCE_WAIT)
+                except Exception as error:  # noqa: BLE001
+                    backup_results[source["id"]] = {"ok": False, "items": [], "error": f"{type(error).__name__}: timeout"}
+
     items = []
     sources_status = []
     any_ok = False
     for source in SOURCES:
-        result = results[source["id"]]
+        sid = source["id"]
+        if sid in pc_kept:
+            kept, latest = pc_kept[sid]
+            for item in kept:
+                item.pop("stale", None)
+            any_ok = True
+            items.extend(kept)
+            sources_status.append({
+                "id": sid, "name": source["name"], "url": source["url"],
+                "ok": True, "count": len(kept), "error": None, "stale": False,
+                "origin": kept[0].get("origin") or "pc", "pc_updated_at": iso(latest),
+            })
+            continue
+
+        result = results[sid]
         if result["ok"]:
             any_ok = True
             items.extend(result["items"])
             sources_status.append({
-                "id": source["id"], "name": source["name"], "url": source["url"],
+                "id": sid, "name": source["name"], "url": source["url"],
                 "ok": True, "count": len(result["items"]), "error": None, "stale": False,
+                "origin": "direct",
             })
-        else:
-            carried = previous_by_source.get(source["id"], [])
-            for item in carried:
-                item["stale"] = True
-            items.extend(carried)
+            continue
+
+        backup = backup_results.get(sid)
+        if backup and backup["ok"]:
+            any_ok = True
+            items.extend(backup["items"])
             sources_status.append({
-                "id": source["id"], "name": source["name"], "url": source["url"],
-                "ok": False, "count": len(carried), "error": result["error"], "stale": bool(carried),
+                "id": sid, "name": source["name"], "url": source["url"],
+                "ok": True, "count": len(backup["items"]), "error": None, "stale": False,
+                "origin": "hotdeals_kr", "direct_error": result["error"],
             })
+            continue
+
+        carried = previous_by_source.get(sid, [])
+        for item in carried:
+            item["stale"] = True
+        items.extend(carried)
+        entry = {
+            "id": sid, "name": source["name"], "url": source["url"],
+            "ok": False, "count": len(carried), "error": result["error"], "stale": bool(carried),
+        }
+        if backup:
+            entry["backup_error"] = backup["error"]
+        if carried and carried[0].get("origin"):
+            entry["origin"] = carried[0].get("origin")
+        sources_status.append(entry)
+
+    def describe(s):
+        if s["ok"]:
+            text = f"ok:{s['count']}"
+            if s.get("origin") in ("hotdeals_kr",) + PC_ORIGINS:
+                text += f"[{s['origin']}]"
+            return text
+        return f"fail:{s['error']}" + (f" (kept {s['count']} old)" if s["stale"] else "")
 
     summary = {
         "updated_at": iso(collected_at),
         "ok_sources": sum(1 for s in sources_status if s["ok"]),
         "total_sources": len(sources_status),
         "total_items": len(items),
-        "sources": {
-            s["id"]: (f"ok:{s['count']}" if s["ok"] else f"fail:{s['error']}" + (f" (kept {s['count']} old)" if s["stale"] else ""))
-            for s in sources_status
-        },
+        "sources": {s["id"]: describe(s) for s in sources_status},
     }
 
     if not any_ok:
